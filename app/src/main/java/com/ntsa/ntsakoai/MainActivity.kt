@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -37,10 +38,15 @@ import java.util.*
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
+    private var pendingWakeStart = false
     private val chat = mutableStateListOf(ChatMessage("assistant", "Hello! I'm Ntsako AI. Tap the microphone, type a message, or enable Hey Ntsako wake listening."))
     private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
-        if (grants[Manifest.permission.RECORD_AUDIO] == true) listenOnce()
+        val micGranted = grants[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (micGranted && pendingWakeStart) startWakeService()
+        else if (micGranted) listenOnce()
         else Toast.makeText(this, "Microphone permission is required for voice features.", Toast.LENGTH_LONG).show()
+        pendingWakeStart = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,18 +71,29 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun requestMicAndListen() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); return
+            pendingWakeStart = false
+            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            return
         }
         listenOnce()
     }
 
     private fun requestWakePermissionAndStart() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO)); return
-        }
+        val missing = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            missing.add(Manifest.permission.RECORD_AUDIO)
+        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            missing.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (missing.isNotEmpty()) {
+            pendingWakeStart = true
+            permissionLauncher.launch(missing.toTypedArray())
+        } else startWakeService()
+    }
+
+    private fun startWakeService() {
         try {
             ContextCompat.startForegroundService(this, Intent(this, WakeWordService::class.java))
-            Toast.makeText(this, "Hey Ntsako listening is enabled. A notification will remain visible.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Hey Ntsako listening is enabled. A persistent notification will be shown.", Toast.LENGTH_LONG).show()
         } catch (e: Exception) {
             Toast.makeText(this, "Android could not start wake listening: ${e.message}", Toast.LENGTH_LONG).show()
         }
@@ -84,7 +101,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun listenOnce() {
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Toast.makeText(this, "Install or enable a speech recognition service on Android.", Toast.LENGTH_LONG).show(); return
+            Toast.makeText(this, "Install or enable a speech recognition service on Android.", Toast.LENGTH_LONG).show()
+            return
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
